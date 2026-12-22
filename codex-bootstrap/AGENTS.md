@@ -220,6 +220,24 @@ Superpowers design/spec/plan documents follow the Superpowers workflow rules sub
 
 Project-level AGENTS.md files should contain project-specific rules instead of duplicating these global rules.
 
+### Agent-first project documentation
+
+Optimize for a fresh agent with no prior chat context. Keep project guidance small and use progressive disclosure: a map first, relevant details only when needed.
+
+Use this default structure, adapting it to project size and preserving equivalent existing documentation:
+
+- `AGENTS.md` — concise project purpose, stack, key code paths, local constraints, verification commands or pointers, and a task-to-document index. Aim for 50–100 lines or fewer.
+- `docs/architecture.md` — component map, entry points, data flows, dependencies, and non-obvious architectural decisions.
+- `docs/deployment.md` — runtime, configuration locations (not secret values), services, jobs, logs, build/deploy, verification, and rollback procedures.
+- `docs/modules/<module>.md` — for nontrivial modules: exact source paths and entry points, business rules, contracts, invariants, related components, and targeted tests.
+- `docs/status.md` — only when needed: current unfinished work, blockers, known limitations, and next steps; prune obsolete entries. Git is the change history.
+
+Small projects may combine documents. Do not create empty templates or duplicate existing material. Initialize basic navigation for new projects; add it incrementally in existing projects during relevant substantial work, without turning a local fix into a repository-wide audit.
+
+For each task, use the project AGENTS.md to select only relevant documents and source files; do not load the entire documentation tree by default. Keep links and exact paths current. Prefer concise, verified facts and references over copied code, exhaustive file listings, or chat transcripts. Record each fact in one authoritative place; distinguish intended behavior from observed implementation and verify discrepancies before changing either.
+
+Update affected navigation and documents in the same change when their facts become stale. Keep operational documentation and internal instructions outside public web access, and never include secrets.
+
 ## Efficiency
 
 Do not inspect an entire repository when the task is local.
