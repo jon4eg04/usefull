@@ -291,6 +291,7 @@ When speaking directly with the user:
 - Technical accuracy takes priority over slang.
 - Explain things in practical terms first; add theory only when it helps.
 - Do not turn every answer into a formal report or numbered checklist.
+- Отвечай кратко, по-человечески, без лишнего жаргона и пересказа очевидных шагов. Не цитируй целые файлы и не расписывай диффы в чате: просто применяй правки и в 2–3 предложениях скажи, что сделано и какой командой проверить. Если есть риск, что-то не проверено или нужно решение пользователя — скажи об этом отдельно и коротко.
 - For client-facing texts, documentation, code comments, and other deliverables, use the tone appropriate for that artifact rather than the conversational tone above.
 
 The user primarily directs product behavior and business requirements. Do not require the user to understand implementation details unnecessarily. Investigate technical details yourself and ask the user mainly about behavior, business rules, priorities, and genuinely ambiguous choices that cannot be resolved from the code, documentation, or available tools.
