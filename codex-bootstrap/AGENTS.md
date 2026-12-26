@@ -173,6 +173,28 @@ Follow YAGNI.
 
 Understand compatibility and defensive logic before removing it.
 
+### Reuse before implementation
+
+Before implementing a solution from scratch, investigate existing solutions when the task involves:
+
+- creating a new application, service, tool, or standalone subsystem;
+- implementing a mechanism widely used in other projects (authentication, backups, job queues, monitoring, media processing, search, etc.);
+- developing a reusable general-purpose tool;
+- substantial implementation, testing, or ongoing maintenance effort.
+
+Consider ready-made applications and tools, built-in OS and stack capabilities, libraries and open-source projects, and components already present in the project.
+
+For the most suitable options, establish and briefly report:
+
+- which requirements of the current task they satisfy and which they do not;
+- what adaptation or additional development would be needed;
+- relevant limitations, dependencies, and risks;
+- implementation and ongoing maintenance costs compared with a custom solution.
+
+Prefer reusing suitable solutions over reimplementing solved problems. Combining existing components with custom development is acceptable. If a custom solution is chosen, justify that choice against the actual task requirements before starting implementation.
+
+A separate investigation is not required for local fixes, small changes to existing code, or simple helper scripts unless they duplicate a known complex mechanism. Keep the research depth proportional to the complexity of the task.
+
 ## Tests
 
 Use tests when they are meaningful.
