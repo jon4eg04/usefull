@@ -1,4 +1,4 @@
-# Managed OpenCode Engineering Standards Sync v1
+# Managed OpenCode Engineering Standards Sync v2
 [CmdletBinding()]
 param([switch]$Install)
 
@@ -9,6 +9,7 @@ if ($env:XDG_CONFIG_HOME) { $ConfigDir = Join-Path $env:XDG_CONFIG_HOME 'opencod
 $SkillDir = Join-Path $ConfigDir 'skills\engineering-standards'
 $SkillFile = Join-Path $SkillDir 'SKILL.md'
 $InstalledScript = Join-Path $ConfigDir 'sync-engineering-standards.ps1'
+$Launcher = Join-Path $ConfigDir 'sync-engineering-standards-hidden.js'
 $TaskName = 'OpenCode Engineering Standards Sync'
 $SourceUrl = 'https://raw.githubusercontent.com/jon4eg04/usefull/main/codex-bootstrap/skills/engineering-standards/SKILL.md'
 
@@ -82,43 +83,86 @@ function Sync-Skill {
 
 function Install-SyncTask {
     $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $InstalledScript + '"'
+    $WScript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $WScript -PathType Leaf)) {
+        throw 'Windows Script Host is unavailable; cannot install a console-free task.'
+    }
+    $LegacyArguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $InstalledScript + '"'
+    $Arguments = '//B //NoLogo //E:JScript "' + $Launcher + '"'
     $Task = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    $UpgradeAction = $false
     if ($null -ne $Task) {
         $Actions = @($Task.Actions)
-        if ($Actions.Count -ne 1 -or $Actions[0].Execute -ne $PowerShell -or $Actions[0].Arguments -cne $Arguments) {
+        if ($Actions.Count -ne 1) {
+            throw "Existing task '$TaskName' has unexpected actions; inspect before replacing."
+        }
+        $LegacyAction = ($Actions[0].Execute -eq $PowerShell -and $Actions[0].Arguments -ceq $LegacyArguments)
+        $HiddenAction = ($Actions[0].Execute -eq $WScript -and $Actions[0].Arguments -ceq $Arguments)
+        if (-not ($LegacyAction -or $HiddenAction)) {
             throw "Existing task '$TaskName' does not match the managed task; inspect before replacing."
         }
         $Triggers = @($Task.Triggers)
         if ($Task.State -eq 'Disabled' -or $Triggers.Count -ne 1 -or $Triggers[0].Repetition.Interval -ne 'PT15M') {
             throw "Existing task '$TaskName' has an unexpected trigger; inspect before replacing."
         }
+        if ($Task.State -eq 'Running' -or $Task.State -eq 'Queued') {
+            throw 'Sync task is active; wait until it finishes and rerun the installer.'
+        }
+        $UpgradeAction = $LegacyAction
     }
     Assert-RegularOrMissing $InstalledScript
+    Assert-RegularOrMissing $Launcher
+    $ManagedHeaders = @('# Managed OpenCode Engineering Standards Sync v1', '# Managed OpenCode Engineering Standards Sync v2')
     if ((Test-Path -LiteralPath $InstalledScript -PathType Leaf) -and
-        (Get-Content -LiteralPath $InstalledScript -TotalCount 1) -cne '# Managed OpenCode Engineering Standards Sync v1') {
+        $ManagedHeaders -cnotcontains (Get-Content -LiteralPath $InstalledScript -TotalCount 1)) {
         throw 'Existing sync script is not managed; refusing replacement.'
+    }
+    if ((Test-Path -LiteralPath $Launcher -PathType Leaf) -and
+        (Get-Content -LiteralPath $Launcher -TotalCount 1) -cne '// Managed OpenCode Engineering Standards hidden launcher v1') {
+        throw 'Existing launcher is not managed; refusing replacement.'
     }
 
     Sync-Skill
     $TempScript = Join-Path $ConfigDir ('.sync-script-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $TempLauncher = Join-Path $ConfigDir ('.sync-launcher-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Copy-Item -LiteralPath $PSCommandPath -Destination $TempScript
+        # wscript.exe has no console; Run with window style 0 hides the child
+        # before it starts and waits so the scheduler receives its exit code.
+        $LauncherContent = @'
+// Managed OpenCode Engineering Standards hidden launcher v1
+var shell = new ActiveXObject("WScript.Shell");
+var fso = new ActiveXObject("Scripting.FileSystemObject");
+var powershell = fso.BuildPath(shell.ExpandEnvironmentStrings("%SystemRoot%"), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+var script = fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "sync-engineering-standards.ps1");
+var command = '"' + powershell + '" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + script + '"';
+WScript.Quit(shell.Run(command, 0, true));
+'@
+        [IO.File]::WriteAllText($TempLauncher, $LauncherContent, [Text.Encoding]::ASCII)
         Publish-StagedFile $TempScript $InstalledScript
+        Publish-StagedFile $TempLauncher $Launcher
     } finally {
         if (Test-Path -LiteralPath $TempScript) { Remove-Item -LiteralPath $TempScript -Force }
+        if (Test-Path -LiteralPath $TempLauncher) { Remove-Item -LiteralPath $TempLauncher -Force }
     }
 
+    $Action = New-ScheduledTaskAction -Execute $WScript -Argument $Arguments
     if ($null -eq $Task) {
-        $Action = New-ScheduledTaskAction -Execute $PowerShell -Argument $Arguments
         $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
         $Principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
         $Settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Description 'Refresh only engineering-standards SKILL.md from GitHub at 15-minute intervals.' | Out-Null
+    } elseif ($UpgradeAction) {
+        # Upgrade only the old managed action. Preserve schedule and settings.
+        Set-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $Action | Out-Null
+    }
+    $Actual = Get-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    if (@($Actual.Actions).Count -ne 1 -or $Actual.Actions[0].Execute -ne $WScript -or $Actual.Actions[0].Arguments -cne $Arguments) {
+        throw 'Task action verification failed.'
     }
     Write-Output "Skill installed: $SkillFile"
     Get-FileHash -LiteralPath $SkillFile -Algorithm SHA256
-    Write-Output "Scheduled task: $TaskName"
+    Write-Output "Scheduled task: $TaskName (console-free wscript launcher)"
     Write-Output 'Existing OpenCode Global AGENTS Sync task was not changed.'
 }
 

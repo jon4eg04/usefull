@@ -87,8 +87,13 @@ The installer validates the Markdown and installs
 `~/.config/opencode/skills/engineering-standards/SKILL.md` (or the configured
 XDG config location on Windows). It schedules the locally installed script as
 `OpenCode Engineering Standards Sync`, running in the interactive user's
-context when logged in. The action refreshes Markdown only, not executable
-code. Existing unrelated or conflicting paths/tasks are not replaced.
+context when logged in. The scheduled action uses the GUI-subsystem Windows
+Script Host (`wscript.exe`, JScript) to start PowerShell hidden from the outset
+and propagate its exit code. This avoids flashing a console. The action
+refreshes Markdown only, not executable code. Existing unrelated or conflicting
+paths/tasks are not replaced. For installations made with the original v1
+script, rerun the same installer once to migrate the task action in place;
+its trigger, settings and the AGENTS.md sync task remain unchanged.
 
 ```powershell
 Get-ScheduledTask -TaskName 'OpenCode Engineering Standards Sync'
