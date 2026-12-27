@@ -78,6 +78,10 @@ Use the Superpowers workflow as appropriate, but scale the depth of artifacts to
 
 Use branches/worktrees when they materially reduce risk.
 
+## Engineering standards gate
+
+For nontrivial features, system changes, or fixes involving persistent data, external effects, security, concurrency, or public contracts, load the `engineering-standards` skill before approving the design/spec or starting implementation; apply its relevant checks again at implementation review. If a spec already exists, check it before writing code. For trivial edits, skip the full gate. If the skill is unavailable, state that once, apply the relevant safety rules in this file, and do not claim the full gate was completed. Do not silently relax a material invariant or expand the approved scope to satisfy a checklist.
+
 ## Verification
 
 Never claim that something works, is fixed, passes, or is complete without fresh evidence.

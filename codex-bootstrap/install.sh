@@ -11,10 +11,14 @@ AGENTS_DIR="/etc/codex"
 AGENTS_FILE="$AGENTS_DIR/AGENTS.md"
 
 tmp_agents=""
+tmp_sync=""
 
 cleanup() {
     if [ -n "${tmp_agents:-}" ]; then
         rm -f -- "$tmp_agents"
+    fi
+    if [ -n "${tmp_sync:-}" ]; then
+        rm -f -- "$tmp_sync"
     fi
 }
 
@@ -186,6 +190,19 @@ install_agents() {
     echo "AGENTS.md ready at $AGENTS_FILE"
 }
 
+install_policy_sync() {
+    echo
+    echo "=== Engineering standards and policy sync ==="
+    tmp_sync="$(mktemp /tmp/codex-agents-sync.XXXXXX)"
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 "$BOOTSTRAP_BASE_URL/codex-agents-sync" -o "$tmp_sync"
+    grep -Fxq '# Managed codex-agents-sync v2 (policy + engineering-standards)' "$tmp_sync" \
+        || die "downloaded policy sync failed identity check"
+    bash -n "$tmp_sync"
+    bash "$tmp_sync" --install
+    rm -f -- "$tmp_sync"
+    tmp_sync=""
+}
+
 main() {
     trap cleanup EXIT
 
@@ -215,6 +232,7 @@ main() {
     echo "=== User links ==="
     setup_user root
     setup_user dev
+    install_policy_sync
 
     echo
     echo "=== Verification ==="

@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
+# Managed codex-agents-sync v2 (policy + engineering-standards)
 set -Eeuo pipefail
 
-readonly SOURCE_URL="https://raw.githubusercontent.com/jon4eg04/usefull/main/codex-bootstrap/AGENTS.md"
-readonly DESTINATION="/etc/codex/AGENTS.md"
+readonly BASE_URL="https://raw.githubusercontent.com/jon4eg04/usefull/main/codex-bootstrap"
+readonly POLICY_DIR="/etc/codex"
+readonly AGENTS_FILE="$POLICY_DIR/AGENTS.md"
+readonly SKILL_DIR="$POLICY_DIR/skills/engineering-standards"
+readonly SKILL_FILE="$SKILL_DIR/SKILL.md"
+readonly SYNC_SCRIPT="/usr/local/sbin/codex-agents-sync"
+readonly CRON_FILE="/etc/cron.d/codex-agents-sync"
+readonly CRON_LINE='*/15 * * * * root /usr/local/sbin/codex-agents-sync >/dev/null 2>&1'
+readonly LEGACY_SYNC_SHA256="ef24e37a797b2992e664ba2b437c893b28a04868ef96d65ab1933b7aa648d6f4"
 
 log_error() {
   local message="$1"
@@ -15,40 +23,170 @@ die() {
   exit 1
 }
 
-[[ ${EUID:-$(id -u)} -eq 0 ]] || die "must run as root"
-
-install -d -o root -g root -m 0755 "$(dirname "$DESTINATION")" || die "cannot create destination directory"
-
-tmp_file="$(mktemp /tmp/codex-agents-sync.XXXXXX)" || die "cannot create temporary file"
-staged_file="${DESTINATION}.new.$$"
-cleanup() {
-  rm -f "$tmp_file" "$staged_file"
+safe_regular_or_missing() {
+  [[ ! -L "$1" ]] && { [[ ! -e "$1" ]] || [[ -f "$1" ]]; }
 }
-trap cleanup EXIT
 
-# Bust raw.githubusercontent.com's CDN cache so an explicit/manual sync can see a
-# commit made seconds ago instead of waiting for the cached branch URL to expire.
-request_url="${SOURCE_URL}?v=$(date +%s)"
+ensure_system_dir() {
+  local path="$1"
+  [[ ! -L "$path" ]] || die "$path is a symlink"
+  [[ ! -e "$path" || -d "$path" ]] || die "$path is not a directory"
+  # Do not silently adopt a writable directory controlled by another user.
+  if [[ -d "$path" ]]; then
+    [[ $(stat -c '%u' "$path") == 0 ]] || die "$path is not root-owned"
+    [[ -z $(find "$path" -maxdepth 0 -perm /022 -print) ]] || die "$path is group/world writable"
+  else
+    install -d -o root -g root -m 0755 "$path"
+  fi
+}
 
-curl -fsSL \
-  --retry 3 \
-  --retry-delay 2 \
-  --connect-timeout 10 \
-  --max-time 30 \
-  -H 'Cache-Control: no-cache' \
-  "$request_url" \
-  -o "$tmp_file" || die "download failed; keeping existing AGENTS.md"
+validate_agents() {
+  local f="$1"
+  local size
+  size=$(wc -c < "$f")
+  [[ "$size" -ge 1000 && "$size" -le 131072 ]] &&
+    [[ $(head -n 1 "$f") == '# Global Codex Working Rules' ]] &&
+    grep -Fq '## Process cost control' "$f"
+}
 
-[[ -s "$tmp_file" ]] || die "downloaded file is empty; keeping existing AGENTS.md"
-[[ $(wc -c < "$tmp_file") -ge 1000 ]] || die "downloaded file is unexpectedly small; keeping existing AGENTS.md"
-head -n 1 "$tmp_file" | grep -Fxq '# Global Codex Working Rules' || die "downloaded file failed header validation; keeping existing AGENTS.md"
-grep -Fq '## Process cost control' "$tmp_file" || die "downloaded file failed content validation; keeping existing AGENTS.md"
+validate_skill() {
+  local f="$1"
+  local size
+  size=$(wc -c < "$f")
+  [[ "$size" -ge 1000 && "$size" -le 65536 ]] &&
+    [[ $(head -n 1 "$f") == '---' ]] &&
+    grep -Fxq 'name: engineering-standards' "$f" &&
+    grep -Fxq '# Engineering Standards' "$f" &&
+    [[ $(tail -n 1 "$f") == '<!-- engineering-standards:complete -->' ]]
+}
 
-if [[ -f "$DESTINATION" ]] && cmp -s "$tmp_file" "$DESTINATION"; then
-  exit 0
+# Download data only. Atomic replacement in the same directory; no executable
+# code is downloaded or run by the periodic job. A rejected download preserves
+# its previous destination. Unchanged files are not rewritten.
+sync_one() {
+  local relative="$1" destination="$2" validator="$3" staged
+  safe_regular_or_missing "$destination" || { log_error "unsafe destination: $destination"; return 1; }
+  staged=$(mktemp "$(dirname "$destination")/.sync.XXXXXX") || return 1
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' \
+      --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 30 --max-filesize 131072 \
+      -H 'Cache-Control: no-cache' "$BASE_URL/$relative?v=$(date +%s)" -o "$staged"; then
+    rm -f -- "$staged"
+    log_error "download failed; keeping existing $destination"
+    return 1
+  fi
+  if ! "$validator" "$staged"; then
+    rm -f -- "$staged"
+    log_error "download failed validation; keeping existing $destination"
+    return 1
+  fi
+  if [[ -f "$destination" ]] && cmp -s "$staged" "$destination"; then
+    rm -f -- "$staged"
+    return 0
+  fi
+  if ! chmod 0644 "$staged" || ! mv -fT -- "$staged" "$destination"; then
+    rm -f -- "$staged"
+    log_error "cannot replace $destination"
+    return 1
+  fi
+  command -v logger >/dev/null 2>&1 && logger -t codex-agents-sync -- "updated $destination from GitHub" || true
+}
+
+sync_policy() {
+  # Skill first: do not publish a new global policy if the skill download fails.
+  sync_one 'skills/engineering-standards/SKILL.md' "$SKILL_FILE" validate_skill || return 1
+  sync_one 'AGENTS.md' "$AGENTS_FILE" validate_agents
+}
+
+check_install_targets() {
+  safe_regular_or_missing "$SYNC_SCRIPT" || die "unsafe installed script path"
+  safe_regular_or_missing "$CRON_FILE" || die "unsafe cron path"
+  if [[ -f "$SYNC_SCRIPT" ]] && ! cmp -s "${BASH_SOURCE[0]}" "$SYNC_SCRIPT"; then
+    local actual
+    actual=$(sha256sum "$SYNC_SCRIPT" | awk '{print $1}')
+    if [[ "$actual" != "$LEGACY_SYNC_SHA256" ]] &&
+       ! grep -Fxq '# Managed codex-agents-sync v2 (policy + engineering-standards)' "$SYNC_SCRIPT"; then
+      die "existing sync script differs from the known managed versions; inspect it before replacement"
+    fi
+  fi
+  if [[ -f "$CRON_FILE" ]] && ! grep -Fxq "$CRON_LINE" "$CRON_FILE"; then
+    die "existing cron differs from the known 15-minute job; inspect it without overwriting"
+  fi
+}
+
+# Link only when explicitly installing. Use the user's privileges, not root,
+# for all writes below the home directory. Never replace an unrelated skill.
+setup_user_skill() {
+  local user="$1" home
+  home=$(getent passwd "$user" | cut -d: -f6)
+  [[ -n "$home" && -d "$home" ]] || die "cannot determine home for $user"
+  runuser -u "$user" -- bash -c '
+    set -Eeuo pipefail
+    home=$1
+    target=$2
+    link="$home/.agents/skills/engineering-standards"
+    mkdir -p -- "$(dirname "$link")"
+    if [[ -L "$link" ]]; then
+      [[ $(readlink "$link") == "$target" ]] || { echo "unexpected skill link: $link" >&2; exit 1; }
+    elif [[ -e "$link" ]]; then
+      echo "existing unmanaged skill: $link; not replaced" >&2
+      exit 1
+    else
+      ln -s -- "$target" "$link"
+    fi
+    test -r "$link/SKILL.md"
+  ' bash "$home" "$SKILL_DIR" || die "cannot safely configure skill for $user"
+  printf '%s: engineering-standards link ready\n' "$user"
+}
+
+install_sync_job() {
+  local staged
+  if [[ -f "$SYNC_SCRIPT" ]] && ! cmp -s "${BASH_SOURCE[0]}" "$SYNC_SCRIPT"; then
+    local backup="${SYNC_SCRIPT}.before-engineering-standards"
+    safe_regular_or_missing "$backup" || die "unsafe backup path"
+    [[ -e "$backup" ]] || install -o root -g root -m 0700 "$SYNC_SCRIPT" "$backup"
+  fi
+  if [[ ! -f "$SYNC_SCRIPT" ]] || ! cmp -s "${BASH_SOURCE[0]}" "$SYNC_SCRIPT"; then
+    staged=$(mktemp "$(dirname "$SYNC_SCRIPT")/.codex-agents-sync.XXXXXX")
+    install -o root -g root -m 0755 "${BASH_SOURCE[0]}" "$staged" && mv -fT "$staged" "$SYNC_SCRIPT" ||
+      { rm -f -- "$staged"; die "cannot install sync script"; }
+  fi
+  if [[ ! -f "$CRON_FILE" ]]; then
+    staged=$(mktemp "$(dirname "$CRON_FILE")/.codex-agents-sync.XXXXXX")
+    printf 'SHELL=/bin/bash\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\n%s\n' "$CRON_LINE" > "$staged"
+    chmod 0644 "$staged" && mv -fT "$staged" "$CRON_FILE" ||
+      { rm -f -- "$staged"; die "cannot install cron"; }
+  fi
+  echo "Sync job ready: $CRON_FILE (every 15 minutes)."
+}
+
+main() {
+  local mode="${1:-}"
+  [[ $# -le 1 && ( -z "$mode" || "$mode" == '--install' ) ]] || die "usage: codex-agents-sync [--install]"
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || die "must run as root"
+  command -v flock >/dev/null || die "flock is required"
+  command -v curl >/dev/null || die "curl is required"
+  ensure_system_dir "$POLICY_DIR"
+  ensure_system_dir "$POLICY_DIR/skills"
+  ensure_system_dir "$SKILL_DIR"
+  safe_regular_or_missing "$POLICY_DIR/.sync.lock" || die "unsafe lock path"
+  exec 9>"$POLICY_DIR/.sync.lock"
+  flock -n 9 || { log_error "another sync is active; retry later"; exit 1; }
+  if [[ "$mode" == '--install' ]]; then
+    check_install_targets
+  fi
+  sync_policy || die "sync failed; previously valid destinations retained where update failed"
+  if [[ "$mode" == '--install' ]]; then
+    setup_user_skill root
+    if id dev >/dev/null 2>&1; then
+      setup_user_skill dev
+    else
+      printf 'dev user not found; only root configured\n' >&2
+    fi
+    install_sync_job
+    sha256sum "$AGENTS_FILE" "$SKILL_FILE"
+  fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
 fi
-
-install -o root -g root -m 0644 "$tmp_file" "$staged_file" || die "cannot stage updated AGENTS.md"
-mv -f "$staged_file" "$DESTINATION" || die "cannot replace AGENTS.md"
-
-command -v logger >/dev/null 2>&1 && logger -t codex-agents-sync -- "updated $DESTINATION from GitHub" || true
